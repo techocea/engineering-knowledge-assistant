@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -23,20 +24,29 @@ public class RAGService {
 
     private final VectorStore vectorStore;
     private final ChatClient chatClient;
+    private final ConversationService conversationService;
 
-    public RAGService(VectorStore vectorStore, ChatClient.Builder chatClientBuilder) {
+    public RAGService(VectorStore vectorStore, ChatClient.Builder chatClientBuilder, ConversationService conversationService) {
         this.vectorStore = vectorStore;
         this.chatClient = chatClientBuilder.build();
+        this.conversationService = conversationService;
     }
 
-    public ChatResponse askQuestion(String tenantId, String question) {
+    public ChatResponse askQuestion(String tenantId, String userId, UUID conversationId, String question) {
         if (tenantId == null || tenantId.isBlank()) {
             throw new IllegalArgumentException("Tenant id is required.");
+        }
+        if (userId == null || userId.isBlank()) {
+            throw new IllegalArgumentException("User id is required.");
         }
         if(question == null || question.isEmpty()){
             throw new IllegalArgumentException("Question cannot be null or empty.");
         }
 
+        //step0: Reject unknown or foreign conversations before doing any expensive work
+        if(conversationId != null){
+            conversationService.requireOwned(conversationId,tenantId,userId);
+        }
         //step1: Retrieve only this tenant's chunks
         long retrievalStart = System.currentTimeMillis();
 
@@ -58,11 +68,16 @@ public class RAGService {
                 tenantId, documents.size(), System.currentTimeMillis() - retrievalStart);
 
         if(documents.isEmpty()){
+            String noInfo = "I don't have enough information in the uploaded documents to answer that.";
+            UUID id = conversationService.saveExchange(
+                    tenantId,userId,conversationId,question,noInfo,List.of()
+            );
             return new ChatResponse(
                     question,
-                    "I don't have enough information in the uploaded documents to answer that.",
+                    noInfo,
                     0,
-                    List.of()
+                    List.of(),
+                    id
             );
         }
 
@@ -101,8 +116,12 @@ public class RAGService {
         log.info("Generation tenant={} generationMs={}",
                 tenantId, System.currentTimeMillis() - generationStart);
 
+        //step4:  Save the exchange (creates the conversation if this is the first message)
+        List<Citation> citations = toCitations(documents);
+        UUID id = conversationService.saveExchange(
+                tenantId, userId, conversationId, question, answer, citations);
 
-        return new ChatResponse(question, answer, documents.size(), toCitations(documents));
+        return new ChatResponse(question, answer, documents.size(), citations, id);
     }
 
     private List<Citation> toCitations(List<Document> documents) {
