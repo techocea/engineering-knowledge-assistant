@@ -1,4 +1,4 @@
-package devPilot.backend.dto;
+package devPilot.backend.chat;
 
 public record ChatRequest(
         String question
